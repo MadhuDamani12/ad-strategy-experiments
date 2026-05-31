@@ -1,0 +1,375 @@
+---
+title: "Star Digital: Assessing the Effectiveness of Display Advertising"
+author: "Madhu Damani, Mansi Malpani"
+date: "`r Sys.Date()`"
+output:
+  pdf_document:
+    toc: false
+    number_sections: true
+fontsize: 12pt
+geometry: margin=1in
+linestretch: 2
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# Executive Summary
+
+Star Digital is a multichannel video service provider that designed a randomized controlled
+experiment in 2012 to measure the causal impact of display advertising on subscription package
+purchases. Consumers were randomly assigned --- before any ad was served --- to either a treatment
+group that viewed Star Digital advertisements or a control group that viewed charity
+advertisements in their place. Because assignment was random and permanent, differences in
+purchase outcomes between the two groups can be causally attributed to advertising exposure.
+
+This report addresses three business questions raised by Star Digital:
+
+1. Is online advertising effective for increasing purchases?
+2. Does advertising frequency increase the probability of purchase?
+3. Which sites --- the ad network (Sites 1--5) or Site 6 --- should receive advertising spend?
+
+Using logistic regression on a dataset of 25,303 consumers, we find that advertising has a
+positive effect on purchase probability (OR = 1.080, p = 0.061), that higher impression
+frequency further increases conversion (OR = 1.030 per impression, p < 0.001), and that the
+ad network (Sites 1--5) delivers more than twice the conversion impact per impression compared
+to Site 6 --- making it the superior choice despite Site 6's lower CPM.
+
+---
+
+# Business Context
+
+Star Digital spends over \$100 million annually on advertising, with an increasing share
+directed toward online display ads. Accurately measuring the return on this investment is
+critical, yet traditional metrics are unreliable. Click-through rates undervalue advertising
+by ignoring consumers who see an ad, do not click, but later convert. View-through rates
+overvalue it by attributing coincidental conversions to ad exposure.
+
+A **randomized controlled experiment** is the only method that cleanly isolates the causal
+effect of advertising, and this is precisely what Star Digital designed. The experiment ran
+across six websites over two months in 2012, delivering 170 million impressions to
+approximately 45 million users.
+
+---
+
+# Experimental Design and Threats to Causal Inference
+
+Before any advertisement was served, each user was permanently and randomly assigned to either
+the **treatment group** (90% of users, shown Star Digital ads) or the **control group**
+(10% of users, shown charity ads instead). The 90/10 split reflects a deliberate cost-benefit
+trade-off: given the large campaign reach and very low baseline conversion rate (~0.153%), a
+10% control group provides adequate statistical power while minimizing the opportunity cost
+of withheld Star Digital impressions.
+
+**Potential threats to causal inference are as follows:**
+
+*Choice-based sampling:* The analysis dataset oversamples purchasers (50% purchasers vs.
+~0.153% in the true population). Logistic regression slope coefficients are consistent under
+choice-based sampling, so treatment effect estimates remain valid. However, predicted
+probabilities from the model should not be interpreted as true population conversion rates.
+
+*Endogeneity of impressions:* Total impressions partly reflect user browsing intensity.
+Heavy browsers receive more impressions and may also differ in baseline purchase propensity,
+independent of advertising content. Frequency-effect estimates therefore represent conditional
+associations rather than purely exogenous causal effects.
+
+*SUTVA:* Banner advertising operates at the individual user level; social spillovers are
+unlikely.
+
+---
+
+# Data Description
+
+```{r load-libraries}
+library(readxl)
+library(dplyr)
+library(ggplot2)
+library(knitr)
+library(broom)
+library(scales)
+```
+
+```{r load-data}
+df <- data_assign
+dim(df)
+```
+
+```{r variable-names}
+names(df)
+```
+
+The dataset contains 25,303 observations and 9 variables: a consumer ID, a binary purchase
+indicator, a treatment assignment indicator, and impression counts across six websites.
+
+```{r total-impressions}
+df <- df %>%
+  mutate(total_imp = imp_1 + imp_2 + imp_3 + imp_4 + imp_5 + imp_6)
+
+summary(df$total_imp)
+```
+
+Total impressions range from 1 to 521, with a median of 2 and a mean of 7.875, indicating a
+right-skewed distribution --- most users receive very few impressions, while a small number
+are exposed at high frequency.
+
+```{r missing-values}
+colSums(is.na(df))
+```
+
+There are no missing values in any variable used in this analysis.
+
+---
+
+# Randomization Check
+
+A valid causal interpretation requires that the test and control groups be comparable before
+treatment. We compare mean total impressions --- a proxy for pre-experiment browsing intensity ---
+between the two groups using a Welch two-sample t-test. A statistically significant difference
+would indicate selection bias.
+
+```{r group-summary}
+group_summary <- df %>%
+  group_by(test) %>%
+  summarise(
+    n = n(),
+    purchase_rate = mean(purchase),
+    avg_impressions = mean(total_imp)
+  )
+group_summary
+```
+
+```{r randomization-ttest}
+t.test(total_imp ~ test, data = df)
+```
+
+The t-test yields t = 0.127, p = 0.899. There is no statistically significant difference in
+average impressions between the control group (mean = 7.929, n = 2,656) and the treatment
+group (mean = 7.869, n = 22,647). Randomization is confirmed. The two groups are comparable
+on pre-treatment browsing behavior, so any observed difference in purchase rates can be
+attributed to advertising exposure rather than pre-existing differences between groups.
+
+---
+
+# Task 1: Is Online Advertising Effective?
+
+To estimate the causal effect of advertising, we regress the binary purchase outcome on the
+treatment indicator using logistic regression. Because treatment was randomly assigned, the
+coefficient on `test` is a valid causal estimate.
+
+```{r purchase-rate-plot}
+df %>%
+  group_by(test) %>%
+  summarise(purchase_rate = mean(purchase)) %>%
+  ggplot(aes(x = factor(test), y = purchase_rate)) +
+  geom_col(fill = "steelblue", width = 0.5) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 0.6)) +
+  labs(
+    x = "Group (0 = Control, 1 = Treatment)",
+    y = "Purchase Rate",
+    title = "Purchase Rate by Experimental Group"
+  ) +
+  theme_minimal()
+```
+
+The treatment group has a purchase rate of 50.49% compared to 48.57% for the control group ---
+a difference of approximately 1.9 percentage points in the choice-based sample.
+
+```{r model1}
+model_ab <- glm(purchase ~ test, data = df, family = binomial())
+summary(model_ab)
+```
+
+```{r model1-or}
+exp(coef(model_ab))
+```
+
+The coefficient on `test` is **0.0768** (p = 0.061), with an odds ratio of **1.080**. Consumers
+in the treatment group have **8.0% higher odds of purchasing** than those in the control group.
+
+While the p-value of 0.061 falls just above the conventional 5% threshold, this should not be
+read as evidence of no effect. The borderline result is partly a consequence of the 10/90
+split, which limits the control group to only 2,656 observations, constraining power for the
+binary treatment test. The direction and magnitude of the effect are consistent and
+economically meaningful: with a \$1,200 lifetime customer value and 45 million users reached,
+even a modest lift in purchase probability generates substantial expected return at scale.
+
+**Conclusion:** Online advertising has a positive causal effect on purchase probability.
+Star Digital should continue its display advertising campaign.
+
+---
+
+# Task 2: Is There a Frequency Effect of Advertising?
+
+Beyond the binary treatment effect, we examine whether serving more impressions to the same
+user further increases purchase probability. This informs decisions about frequency capping
+and the trade-off between reach and frequency in budget allocation.
+
+We first examine purchase rates by impression frequency bucket, then formally test the
+relationship with logistic regression.
+
+```{r freq-buckets}
+df <- df %>%
+  mutate(freq_bucket = case_when(
+    total_imp == 0                     ~ "0",
+    total_imp >= 1  & total_imp <= 5  ~ "1-5",
+    total_imp >= 6  & total_imp <= 10 ~ "6-10",
+    total_imp >= 11 & total_imp <= 20 ~ "11-20",
+    total_imp > 20                     ~ "21+"
+  ))
+
+freq_summary <- df %>%
+  group_by(freq_bucket) %>%
+  summarise(
+    n = n(),
+    purchase_rate = mean(purchase)
+  )
+print(freq_summary)
+
+freq_summary %>%
+  filter(freq_bucket != "0") %>%
+  mutate(freq_bucket = factor(freq_bucket,
+                              levels = c("1-5", "6-10", "11-20", "21+"))) %>%
+  ggplot(aes(x = freq_bucket, y = purchase_rate)) +
+  geom_col(fill = "steelblue", width = 0.5) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 0.9)) +
+  labs(
+    x = "Advertising Frequency (Total Impressions)",
+    y = "Purchase Rate",
+    title = "Purchase Rate by Advertising Frequency"
+  ) +
+  theme_minimal()
+```
+
+The descriptive pattern is clear and monotonic: purchase rates rise from 43.7% (1--5
+impressions) to 60.5% (6--10), 71.3% (11--20), and 79.7% (21+ impressions). This consistent
+increase strongly suggests a positive frequency effect.
+
+```{r model-freq}
+model_freq <- glm(purchase ~ total_imp, data = df, family = binomial())
+summary(model_freq)
+```
+
+```{r model-freq-or}
+exp(coef(model_freq))
+```
+
+The regression confirms the descriptive pattern. The coefficient on `total_imp` is **0.0292**
+(p < 0.001), with an odds ratio of **1.030**. Each additional impression increases the odds
+of purchase by approximately **3.0%**.
+
+The frequency bucket table also reveals diminishing returns: the marginal gain in purchase
+rate is largest at low impression counts (the jump from 1--5 to 6--10 impressions adds 16.7
+percentage points) and narrows at higher exposure levels (from 11--20 to 21+ adds only 8.3
+percentage points). This is consistent with a concave frequency-response curve.
+
+**Conclusion:** Advertising frequency significantly increases purchase probability, but with
+diminishing returns. Star Digital should identify an effective minimum impression threshold per
+user and implement frequency caps to avoid wasteful over-exposure beyond that point.
+
+---
+
+# Task 3: Which Sites Should Star Digital Advertise On?
+
+Star Digital can allocate its advertising budget across the **ad network (Sites 1--5)** at
+\$25 CPM, **Site 6** at \$20 CPM, or both. Sites 1--5 are part of a single network --- the
+advertiser cannot select individual sites within the network --- while Site 6 can be selected
+independently. A subscription purchase yields \$1,200 in lifetime customer value.
+
+We aggregate impressions from Sites 1--5 and estimate a logistic regression with both site
+groups as predictors to compare their conversion effectiveness directly.
+
+```{r model-sites}
+df <- df %>%
+  mutate(imp_1_5 = imp_1 + imp_2 + imp_3 + imp_4 + imp_5)
+
+model_sites <- glm(purchase ~ imp_1_5 + imp_6, data = df, family = binomial())
+summary(model_sites)
+```
+
+```{r model-sites-or}
+exp(coef(model_sites))
+```
+
+Both placement groups have positive, statistically significant effects (p < 0.001). However,
+the magnitude differs substantially:
+
+- Each additional impression on **Sites 1--5** increases the odds of purchase by **3.27%**
+  (beta = 0.0322, OR = 1.033).
+- Each additional impression on **Site 6** increases the odds of purchase by **1.45%**
+  (beta = 0.0144, OR = 1.014).
+
+To determine where incremental dollars are best spent, we compute revenue per impression
+for each channel using the logistic marginal effect approximation Deltap ~ p(1-p) x beta at a
+baseline of p = 0.50:
+
+```{r roi-table}
+ltv      <- 1200
+p_base   <- 0.50
+beta_1_5 <- 0.0322
+beta_6   <- 0.0144
+cpm_1_5  <- 25
+cpm_6    <- 20
+
+me_1_5   <- p_base * (1 - p_base) * beta_1_5
+me_6     <- p_base * (1 - p_base) * beta_6
+rev_1_5  <- me_1_5 * ltv
+rev_6    <- me_6   * ltv
+cost_1_5 <- cpm_1_5 / 1000
+cost_6   <- cpm_6   / 1000
+roi_1_5  <- rev_1_5 / cost_1_5
+roi_6    <- rev_6   / cost_6
+
+cat("Sites 1-5 revenue per dollar spent:", round(roi_1_5, 4), "\n")
+cat("Site 6 revenue per dollar spent:", round(roi_6, 4), "\n")
+```
+
+Despite Site 6's lower CPM, Sites 1--5 generate **\$0.387 in revenue per dollar spent**
+versus **\$0.216 for Site 6**. The network's conversion coefficient is more than twice that
+of Site 6 (0.0322 vs. 0.0144), a gap large enough that the 20% cost advantage of Site 6
+does not compensate.
+
+**Conclusion:** Star Digital should prioritize the ad network (Sites 1--5) over Site 6.
+The network's superior conversion impact more than offsets its higher CPM, yielding
+nearly twice the revenue per advertising dollar. Site 6 can serve a supplementary role
+but should not receive budget at the expense of the higher-ROI network placements.
+
+---
+
+# Limitations
+
+The choice-based sample overrepresents purchasers relative to the true population. While
+logistic regression slope coefficients remain consistent, predicted probabilities and absolute
+ROI figures should be interpreted with caution and adjusted for the true population conversion
+rate (~0.153%) when computing precise dollar-level projections.
+
+Additionally, advertising impressions are partly endogenous --- driven by user browsing behavior
+rather than by experimental assignment alone. The frequency and site-level effects are
+therefore best interpreted as conditional associations rather than purely exogenous causal
+estimates.
+
+Finally, the dataset lacks demographic or behavioral covariates that could help explain
+heterogeneous treatment effects across different consumer segments.
+
+---
+
+# Recommendations
+
+**1. Continue display advertising.** The campaign causally increases purchase probability
+(OR = 1.080). With a \$1,200 lifetime customer value and 45 million users reached at scale,
+the expected return on ad spend is commercially meaningful even at a modest conversion lift.
+
+**2. Optimize advertising frequency.** Each additional impression raises purchase odds by
+~3.0%, but returns diminish at high exposure levels. Star Digital should implement a frequency
+floor to ensure users receive enough impressions to convert, and a frequency cap to cut off
+spend where marginal returns fall below the cost of additional impressions.
+
+**3. Prioritize Sites 1--5 over Site 6.** The ad network delivers \$0.387 in revenue per
+dollar spent versus \$0.216 for Site 6 --- nearly double the ROI. Incremental advertising
+budget should flow to the network. Site 6 may supplement reach but should not replace
+network spend.
+
+**4. Institutionalize controlled experimentation.** This RCT demonstrates the clear advantage
+of randomized measurement over click-through or view-through proxies. Star Digital should
+continue running controlled tests for future campaigns to maintain rigorous, causal evaluation
+of advertising effectiveness.
